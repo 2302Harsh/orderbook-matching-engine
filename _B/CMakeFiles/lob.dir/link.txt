@@ -1,0 +1,2 @@
+/usr/bin/ar qc liblob.a CMakeFiles/lob.dir/src/order_book.cpp.o
+/usr/bin/ranlib liblob.a
