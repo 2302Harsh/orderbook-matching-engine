@@ -10,6 +10,7 @@ struct Order {
     Quantity  quantity;
     Side      side;
     OrderType type;
+    TimeInForce tif = TimeInForce::GTC;
 };
 
 static_assert(sizeof(Order) == 24, "Order should be exactly 24 bytes");
