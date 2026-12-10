@@ -234,4 +234,56 @@ void OrderBook::print() const {
     }
 }
 
+std::vector<Order> OrderBook::snapshot(Side side) const {
+    std::vector<Order> out;
+    if (side == Side::Buy) {
+        for (const auto& [price, level] : bids_) {
+            out.insert(out.end(), level.begin(), level.end());
+        }
+    } else {
+        for (const auto& [price, level] : asks_) {
+            out.insert(out.end(), level.begin(), level.end());
+        }
+    }
+    return out;
+}
+
+bool OrderBook::check_invariants() const {
+    std::size_t count = 0;
+
+    auto check_side = [&](const auto& book_side, Side side) {
+        for (const auto& [price, level] : book_side) {
+            if (level.empty()) {
+                return false;                       // empty level left behind
+            }
+            for (auto it = level.begin(); it != level.end(); ++it) {
+                ++count;
+                if (it->quantity == 0 || it->price != price || it->side != side) {
+                    return false;                   // bad order in its level
+                }
+                const auto found = index_.find(it->id);
+                if (found == index_.end() ||
+                    &*found->second.it != &*it ||   // index points at a different node
+                    found->second.price != price ||
+                    found->second.side != side) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    if (!check_side(bids_, Side::Buy) || !check_side(asks_, Side::Sell)) {
+        return false;
+    }
+    if (count != index_.size()) {
+        return false;                               // stale index entries
+    }
+    if (!bids_.empty() && !asks_.empty() &&
+        bids_.begin()->first >= asks_.begin()->first) {
+        return false;                               // crossed book
+    }
+    return true;
+}
+
 }  // namespace lob

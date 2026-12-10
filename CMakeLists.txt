@@ -9,9 +9,30 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+option(LOB_SANITIZE "Build with AddressSanitizer + UBSan" OFF)
+if(LOB_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
 add_library(lob src/order_book.cpp)
 target_include_directories(lob PUBLIC include)
 target_compile_options(lob PUBLIC -Wall -Wextra -Wpedantic)
 
 add_executable(demo src/main.cpp)
 target_link_libraries(demo PRIVATE lob)
+
+# ---- tests ----
+include(FetchContent)
+FetchContent_Declare(
+  googletest
+  URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.tar.gz
+)
+FetchContent_MakeAvailable(googletest)
+
+enable_testing()
+add_executable(tests tests/test_order_book.cpp tests/test_fuzz.cpp)
+target_link_libraries(tests PRIVATE lob GTest::gtest_main)
+
+include(GoogleTest)
+gtest_discover_tests(tests)

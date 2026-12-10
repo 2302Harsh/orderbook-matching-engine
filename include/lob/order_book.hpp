@@ -29,6 +29,13 @@ public:
     bool contains(OrderId id) const { return index_.contains(id); }
     std::size_t order_count() const { return index_.size(); }
 
+    // For testing: all resting orders on one side, in priority order
+    // (best price first, then oldest first).
+    std::vector<Order> snapshot(Side side) const;
+
+    // For testing: verifies internal consistency. True if healthy.
+    bool check_invariants() const;
+
     void print() const;
 
 
