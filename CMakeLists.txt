@@ -36,3 +36,7 @@ target_link_libraries(tests PRIVATE lob GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(tests)
+
+# ---- benchmarks ----
+add_executable(bench_book bench/bench_book.cpp)
+target_link_libraries(bench_book PRIVATE lob)
