@@ -22,7 +22,10 @@ void run_fuzz(std::uint64_t seed, int ops) {
         return std::uniform_int_distribution<int>(lo, hi)(rng);
     };
 
-    OrderBook    book;
+    OrderBook book(BookConfig{.min_price    = 90,
+                            .max_price    = 110,
+                            .max_orders   = 1u << 16,
+                            .max_order_id = 1u << 16});
     ReferenceBook ref;
     OrderId      next_id = 1;
 

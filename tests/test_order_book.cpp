@@ -200,3 +200,32 @@ TEST(Modify, UnknownIdReturnsNullopt) {
     OrderBook book;
     EXPECT_FALSE(book.modify(42, 100, 5).has_value());
 }
+
+TEST(Limits, RejectsPriceOutsideConfiguredRange) {
+    OrderBook book(BookConfig{.min_price = 90, .max_price = 110});
+    EXPECT_EQ(book.add(limit(1, Side::Buy, 89, 5)).status,  AddStatus::Rejected);
+    EXPECT_EQ(book.add(limit(2, Side::Buy, 111, 5)).status, AddStatus::Rejected);
+    EXPECT_EQ(book.add(limit(3, Side::Buy, 90, 5)).status,  AddStatus::Rested);
+    EXPECT_EQ(book.add(limit(4, Side::Sell, 110, 5)).status, AddStatus::Rested);
+    EXPECT_EQ(book.order_count(), 2u);
+    EXPECT_TRUE(book.check_invariants());
+}
+
+TEST(Limits, RejectsWhenPoolIsFullAndReusesFreedSlots) {
+    OrderBook book(BookConfig{.min_price = 90, .max_price = 110, .max_orders = 2});
+    book.add(limit(1, Side::Buy, 100, 5));
+    book.add(limit(2, Side::Buy, 100, 5));
+    EXPECT_EQ(book.add(limit(3, Side::Buy, 100, 5)).status, AddStatus::Rejected);
+    EXPECT_TRUE(book.cancel(1));
+    EXPECT_EQ(book.add(limit(3, Side::Buy, 100, 5)).status, AddStatus::Rested);
+    EXPECT_TRUE(book.check_invariants());
+}
+
+TEST(Limits, IdsOutsideTheTableAreRejected) {
+    OrderBook book(BookConfig{.min_price = 90, .max_price = 110,
+                              .max_orders = 16, .max_order_id = 100});
+    EXPECT_EQ(book.add(limit(100, Side::Buy, 100, 5)).status, AddStatus::Rejected);
+    EXPECT_FALSE(book.cancel(100));
+    EXPECT_FALSE(book.contains(100));
+    EXPECT_FALSE(book.modify(100, 100, 5).has_value());
+}

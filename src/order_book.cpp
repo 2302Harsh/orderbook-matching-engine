@@ -2,9 +2,21 @@
 
 #include <algorithm>
 #include <iostream>
-#include <iterator>
 
 namespace lob {
+
+OrderBook::OrderBook(const BookConfig& cfg)
+    : min_price_(cfg.min_price),
+      max_price_(cfg.max_price),
+      n_levels_(cfg.max_price - cfg.min_price + 1),
+      max_orders_(cfg.max_orders),
+      best_bid_(-1),
+      best_ask_(n_levels_),
+      bids_(static_cast<std::size_t>(n_levels_)),
+      asks_(static_cast<std::size_t>(n_levels_)),
+      id_slot_(static_cast<std::size_t>(cfg.max_order_id), kNull) {
+    nodes_.reserve(max_orders_);   // one allocation, never grows afterwards
+}
 
 bool OrderBook::crosses(const Order& incoming, Price level_price) {
     if (incoming.type == OrderType::Market) {
@@ -16,50 +28,132 @@ bool OrderBook::crosses(const Order& incoming, Price level_price) {
     return level_price >= incoming.price;
 }
 
-template <typename BookSide>
-Quantity OrderBook::available(const Order& incoming, const BookSide& opposite) {
-    Quantity total = 0;
-    for (const auto& [price, level] : opposite) {
-        if (!crosses(incoming, price)) {
-            break;
+// ---------------------------------------------------------------- pool
+
+OrderBook::Slot OrderBook::allocate() {
+    if (free_head_ != kNull) {              // reuse a freed slot first
+        const Slot s = free_head_;
+        free_head_ = nodes_[s].next;
+        return s;
+    }
+    if (nodes_.size() < max_orders_) {      // otherwise take a never-used slot
+        nodes_.emplace_back();
+        return static_cast<Slot>(nodes_.size() - 1);
+    }
+    return kNull;                           // pool exhausted
+}
+
+void OrderBook::release(Slot s) {
+    nodes_[s].next = free_head_;            // chain the slot into the free list
+    free_head_ = s;
+}
+
+// ------------------------------------------------------ intrusive lists
+
+void OrderBook::link_back(Level& level, Slot s) {
+    Node& n = nodes_[s];
+    n.prev = level.tail;
+    n.next = kNull;
+    if (level.tail != kNull) {
+        nodes_[level.tail].next = s;
+    } else {
+        level.head = s;                     // level was empty
+    }
+    level.tail = s;
+}
+
+void OrderBook::unlink(Level& level, Slot s) {
+    const Node& n = nodes_[s];
+    if (n.prev != kNull) {
+        nodes_[n.prev].next = n.next;
+    } else {
+        level.head = n.next;                // s was the first order
+    }
+    if (n.next != kNull) {
+        nodes_[n.next].prev = n.prev;
+    } else {
+        level.tail = n.prev;                // s was the last order
+    }
+}
+
+// If the best level just became empty, move the best pointer to the next
+// non-empty level.
+void OrderBook::level_emptied(Side side, std::int64_t idx) {
+    if (side == Side::Buy) {
+        if (idx == best_bid_) {
+            while (best_bid_ >= 0 && bids_[best_bid_].head == kNull) {
+                --best_bid_;
+            }
         }
-        for (const Order& o : level) {
-            total += o.quantity;
-            if (total >= incoming.quantity) {
-                return total;
+    } else {
+        if (idx == best_ask_) {
+            while (best_ask_ < n_levels_ && asks_[best_ask_].head == kNull) {
+                ++best_ask_;
             }
         }
     }
-    return total;
 }
 
-template <typename BookSide>
-void OrderBook::erase_resting(BookSide& side, Price price, Level::iterator it) {
-    auto level_it = side.find(price);
-    level_it->second.erase(it);
-    if (level_it->second.empty()) {
-        side.erase(level_it);
+// ------------------------------------------------------ resting orders
+
+void OrderBook::rest(const Order& order) {
+    const Slot s = allocate();              // caller guaranteed there is room
+    nodes_[s].order = order;
+
+    const std::int64_t idx = index_of(order.price);
+    Level& level = (order.side == Side::Buy ? bids_ : asks_)[idx];
+    link_back(level, s);
+
+    id_slot_[order.id] = s;
+    ++count_;
+
+    if (order.side == Side::Buy) {
+        if (idx > best_bid_) best_bid_ = idx;
+    } else {
+        if (idx < best_ask_) best_ask_ = idx;
     }
 }
 
-template <typename BookSide>
-void OrderBook::match(Order& incoming, BookSide& opposite,
-                      std::vector<Trade>& trades) {
-    while (incoming.quantity > 0 && !opposite.empty()) {
-        auto level_it = opposite.begin();
-        const Price level_price = level_it->first;
+void OrderBook::remove_resting(Slot s) {
+    const Side         side = nodes_[s].order.side;
+    const std::int64_t idx  = index_of(nodes_[s].order.price);
 
+    id_slot_[nodes_[s].order.id] = kNull;
+
+    Level& level = (side == Side::Buy ? bids_ : asks_)[idx];
+    unlink(level, s);
+    release(s);
+    --count_;
+
+    if (level.head == kNull) {
+        level_emptied(side, idx);
+    }
+}
+
+// ------------------------------------------------------------ matching
+
+void OrderBook::match(Order& incoming, std::vector<Trade>& trades) {
+    const bool buying   = (incoming.side == Side::Buy);
+    auto&      opposite = buying ? asks_ : bids_;
+    const Side opp_side = buying ? Side::Sell : Side::Buy;
+
+    while (incoming.quantity > 0) {
+        const std::int64_t idx = buying ? best_ask_ : best_bid_;
+        if (idx < 0 || idx >= n_levels_) {
+            break;                          // opposite side is empty
+        }
+        const Price level_price = min_price_ + idx;
         if (!crosses(incoming, level_price)) {
             break;
         }
 
-        Level& level = level_it->second;
-
-        while (incoming.quantity > 0 && !level.empty()) {
-            Order& resting = level.front();
+        Level& level = opposite[idx];
+        while (incoming.quantity > 0 && level.head != kNull) {
+            const Slot s = level.head;      // oldest order = time priority
+            Order& resting = nodes_[s].order;
             const Quantity fill = std::min(incoming.quantity, resting.quantity);
 
-            if (incoming.side == Side::Buy) {
+            if (buying) {
                 trades.push_back({incoming.id, resting.id, level_price, fill});
             } else {
                 trades.push_back({resting.id, incoming.id, level_price, fill});
@@ -69,54 +163,77 @@ void OrderBook::match(Order& incoming, BookSide& opposite,
             resting.quantity  -= fill;
 
             if (resting.quantity == 0) {
-                index_.erase(resting.id);
-                level.pop_front();
+                id_slot_[resting.id] = kNull;   // read the id BEFORE release()
+                unlink(level, s);
+                release(s);
+                --count_;
             }
         }
 
-        if (level.empty()) {
-            opposite.erase(level_it);
+        if (level.head == kNull) {
+            level_emptied(opp_side, idx);
         }
     }
 }
 
-void OrderBook::rest(const Order& order) {
-    Level& level = (order.side == Side::Buy) ? bids_[order.price]
-                                             : asks_[order.price];
-    level.push_back(order);
-    index_.emplace(order.id,
-                   Locator{order.side, order.price, std::prev(level.end())});
+// FOK pre-check: how much can incoming trade right now? Stops early once
+// there is enough.
+Quantity OrderBook::available(const Order& incoming) const {
+    Quantity total = 0;
+    if (incoming.side == Side::Buy) {
+        for (std::int64_t i = best_ask_; i < n_levels_; ++i) {
+            if (!crosses(incoming, min_price_ + i)) break;
+            for (Slot s = asks_[i].head; s != kNull; s = nodes_[s].next) {
+                total += nodes_[s].order.quantity;
+                if (total >= incoming.quantity) return total;
+            }
+        }
+    } else {
+        for (std::int64_t i = best_bid_; i >= 0; --i) {
+            if (!crosses(incoming, min_price_ + i)) break;
+            for (Slot s = bids_[i].head; s != kNull; s = nodes_[s].next) {
+                total += nodes_[s].order.quantity;
+                if (total >= incoming.quantity) return total;
+            }
+        }
+    }
+    return total;
 }
 
+// ----------------------------------------------------------- public API
+
 AddResult OrderBook::add(Order order) {
-    if (order.quantity == 0 || index_.contains(order.id)) {
+    if (order.quantity == 0 || order.id >= id_slot_.size() ||
+        id_slot_[order.id] != kNull) {
+        return {{}, AddStatus::Rejected, order.quantity};
+    }
+
+    const bool is_limit = (order.type == OrderType::Limit);
+    if (is_limit && !in_range(order.price)) {
+        return {{}, AddStatus::Rejected, order.quantity};
+    }
+
+    const bool will_rest = is_limit && order.tif == TimeInForce::GTC;
+    if (will_rest && pool_full()) {
         return {{}, AddStatus::Rejected, order.quantity};
     }
 
     AddResult result;
-    const bool is_buy = (order.side == Side::Buy);
 
     if (order.tif == TimeInForce::FOK) {
-        const Quantity avail = is_buy ? available(order, asks_)
-                                      : available(order, bids_);
-        if (avail < order.quantity) {
+        if (available(order) < order.quantity) {
             result.status    = AddStatus::Cancelled;
             result.remaining = order.quantity;
             return result;
         }
     }
 
-    if (is_buy) {
-        match(order, asks_, result.trades);
-    } else {
-        match(order, bids_, result.trades);
-    }
-
+    match(order, result.trades);
     result.remaining = order.quantity;
 
     if (order.quantity == 0) {
         result.status = AddStatus::Filled;
-    } else if (order.type == OrderType::Limit && order.tif == TimeInForce::GTC) {
+    } else if (will_rest) {
         rest(order);
         result.status = AddStatus::Rested;
     } else {
@@ -126,59 +243,54 @@ AddResult OrderBook::add(Order order) {
 }
 
 bool OrderBook::cancel(OrderId id) {
-    const auto found = index_.find(id);
-    if (found == index_.end()) {
+    if (id >= id_slot_.size() || id_slot_[id] == kNull) {
         return false;
     }
-
-    const Locator loc = found->second;
-    if (loc.side == Side::Buy) {
-        erase_resting(bids_, loc.price, loc.it);
-    } else {
-        erase_resting(asks_, loc.price, loc.it);
-    }
-    index_.erase(found);
+    remove_resting(id_slot_[id]);
     return true;
 }
 
 std::optional<AddResult> OrderBook::modify(OrderId id, Price new_price,
                                            Quantity new_quantity) {
-    const auto found = index_.find(id);
-    if (found == index_.end()) {
+    if (id >= id_slot_.size() || id_slot_[id] == kNull) {
         return std::nullopt;
     }
 
-    const Locator loc = found->second;
-    Order order = *loc.it;
+    const Slot s = id_slot_[id];
+    Order order  = nodes_[s].order;
 
     if (new_quantity == 0) {
-        cancel(id);
+        remove_resting(s);
         return AddResult{{}, AddStatus::Cancelled, 0};
     }
 
     if (new_price == order.price && new_quantity <= order.quantity) {
-        loc.it->quantity = new_quantity;
+        nodes_[s].order.quantity = new_quantity;     // in place: keeps priority
         return AddResult{{}, AddStatus::Rested, new_quantity};
     }
 
-    cancel(id);
+    if (!in_range(new_price)) {                      // refuse; order untouched
+        return AddResult{{}, AddStatus::Rejected, order.quantity};
+    }
+
+    remove_resting(s);
     order.price    = new_price;
     order.quantity = new_quantity;
-    return add(order);
+    return add(order);                               // goes to the back
 }
 
 std::optional<Price> OrderBook::best_bid() const {
-    if (bids_.empty()) {
+    if (best_bid_ < 0) {
         return std::nullopt;
     }
-    return bids_.begin()->first;
+    return min_price_ + best_bid_;
 }
 
 std::optional<Price> OrderBook::best_ask() const {
-    if (asks_.empty()) {
+    if (best_ask_ >= n_levels_) {
         return std::nullopt;
     }
-    return asks_.begin()->first;
+    return min_price_ + best_ask_;
 }
 
 std::optional<Price> OrderBook::spread() const {
@@ -191,84 +303,62 @@ std::optional<Price> OrderBook::spread() const {
 }
 
 Quantity OrderBook::quantity_at(Side side, Price price) const {
+    if (!in_range(price)) {
+        return 0;
+    }
+    const auto& levels = (side == Side::Buy) ? bids_ : asks_;
     Quantity total = 0;
-
-    if (side == Side::Buy) {
-        auto it = bids_.find(price);
-        if (it == bids_.end()) {
-            return 0;
-        }
-        for (const Order& o : it->second) {
-            total += o.quantity;
-        }
-    } else {
-        auto it = asks_.find(price);
-        if (it == asks_.end()) {
-            return 0;
-        }
-        for (const Order& o : it->second) {
-            total += o.quantity;
-        }
+    for (Slot s = levels[index_of(price)].head; s != kNull; s = nodes_[s].next) {
+        total += nodes_[s].order.quantity;
     }
     return total;
 }
 
-void OrderBook::print() const {
-    std::cout << "---- ASKS (best first) ----\n";
-    for (const auto& [price, level] : asks_) {
-        Quantity total = 0;
-        for (const Order& o : level) {
-            total += o.quantity;
-        }
-        std::cout << "  " << price << "  qty " << total
-                  << "  (" << level.size() << " orders)\n";
-    }
-    std::cout << "---- BIDS (best first) ----\n";
-    for (const auto& [price, level] : bids_) {
-        Quantity total = 0;
-        for (const Order& o : level) {
-            total += o.quantity;
-        }
-        std::cout << "  " << price << "  qty " << total
-                  << "  (" << level.size() << " orders)\n";
-    }
-}
-
 std::vector<Order> OrderBook::snapshot(Side side) const {
     std::vector<Order> out;
+    auto take = [&](const Level& level) {
+        for (Slot s = level.head; s != kNull; s = nodes_[s].next) {
+            out.push_back(nodes_[s].order);
+        }
+    };
     if (side == Side::Buy) {
-        for (const auto& [price, level] : bids_) {
-            out.insert(out.end(), level.begin(), level.end());
+        for (std::int64_t i = best_bid_; i >= 0; --i) {
+            take(bids_[i]);
         }
     } else {
-        for (const auto& [price, level] : asks_) {
-            out.insert(out.end(), level.begin(), level.end());
+        for (std::int64_t i = best_ask_; i < n_levels_; ++i) {
+            take(asks_[i]);
         }
     }
     return out;
 }
 
 bool OrderBook::check_invariants() const {
-    std::size_t count = 0;
+    std::size_t live = 0;
 
-    auto check_side = [&](const auto& book_side, Side side) {
-        for (const auto& [price, level] : book_side) {
-            if (level.empty()) {
-                return false;                       // empty level left behind
+    auto check_side = [&](const std::vector<Level>& levels, Side side) {
+        for (std::int64_t i = 0; i < n_levels_; ++i) {
+            const Level& level = levels[i];
+            if ((level.head == kNull) != (level.tail == kNull)) {
+                return false;                         // half-empty level
             }
-            for (auto it = level.begin(); it != level.end(); ++it) {
-                ++count;
-                if (it->quantity == 0 || it->price != price || it->side != side) {
-                    return false;                   // bad order in its level
+            Slot prev = kNull;
+            for (Slot s = level.head; s != kNull; s = nodes_[s].next) {
+                if (s >= nodes_.size() || ++live > nodes_.size()) {
+                    return false;                     // bad link or cycle
                 }
-                const auto found = index_.find(it->id);
-                if (found == index_.end() ||
-                    &*found->second.it != &*it ||   // index points at a different node
-                    found->second.price != price ||
-                    found->second.side != side) {
-                    return false;
+                const Node& n = nodes_[s];
+                if (n.prev != prev) return false;     // back-link mismatch
+                if (n.order.quantity == 0 || n.order.side != side ||
+                    n.order.price != min_price_ + i) {
+                    return false;                     // bad order in its level
                 }
+                if (n.order.id >= id_slot_.size() || id_slot_[n.order.id] != s) {
+                    return false;                     // index disagrees
+                }
+                prev = s;
             }
+            if (prev != level.tail) return false;     // tail is wrong
         }
         return true;
     };
@@ -276,14 +366,62 @@ bool OrderBook::check_invariants() const {
     if (!check_side(bids_, Side::Buy) || !check_side(asks_, Side::Sell)) {
         return false;
     }
-    if (count != index_.size()) {
-        return false;                               // stale index entries
+    if (live != count_) {
+        return false;
     }
-    if (!bids_.empty() && !asks_.empty() &&
-        bids_.begin()->first >= asks_.begin()->first) {
-        return false;                               // crossed book
+
+    // Every pool slot is either live or on the free list. A freed slot must
+    // not still be referenced by the id table (a stale index entry).
+    std::size_t free_count = 0;
+    for (Slot f = free_head_; f != kNull; f = nodes_[f].next) {
+        if (f >= nodes_.size() || ++free_count > nodes_.size()) {
+            return false;
+        }
+        const OrderId stale = nodes_[f].order.id;
+        if (stale < id_slot_.size() && id_slot_[stale] == f) {
+            return false;
+        }
+    }
+    if (live + free_count != nodes_.size()) {
+        return false;
+    }
+
+    // The cached best-price pointers must match reality.
+    std::int64_t true_bid = -1;
+    for (std::int64_t i = n_levels_ - 1; i >= 0; --i) {
+        if (bids_[i].head != kNull) { true_bid = i; break; }
+    }
+    std::int64_t true_ask = n_levels_;
+    for (std::int64_t i = 0; i < n_levels_; ++i) {
+        if (asks_[i].head != kNull) { true_ask = i; break; }
+    }
+    if (best_bid_ != true_bid || best_ask_ != true_ask) {
+        return false;
+    }
+    if (true_bid >= 0 && true_ask < n_levels_ && true_bid >= true_ask) {
+        return false;                                 // crossed book
     }
     return true;
+}
+
+void OrderBook::print() const {
+    auto show = [&](std::int64_t idx, const std::vector<Level>& levels) {
+        Quantity    total = 0;
+        std::size_t n     = 0;
+        for (Slot s = levels[idx].head; s != kNull; s = nodes_[s].next) {
+            total += nodes_[s].order.quantity;
+            ++n;
+        }
+        if (n > 0) {
+            std::cout << "  " << (min_price_ + idx) << "  qty " << total
+                      << "  (" << n << " orders)\n";
+        }
+    };
+
+    std::cout << "---- ASKS (best first) ----\n";
+    for (std::int64_t i = best_ask_; i < n_levels_; ++i) show(i, asks_);
+    std::cout << "---- BIDS (best first) ----\n";
+    for (std::int64_t i = best_bid_; i >= 0; --i) show(i, bids_);
 }
 
 }  // namespace lob
