@@ -1,0 +1,13 @@
+timer: 2.496 ticks/ns, overhead 39 ticks (15.6 ns)
+
+LATENCY (after 200000 warmup ops)
+add     n=519959   p50=    18  p90=    32  p99=    111  p99.9=     994  max=   233064  (ns)
+cancel  n=399960   p50=    16  p90=    25  p99=    104  p99.9=     245  max=   227310  (ns)
+modify  n=80081    p50=    36  p90=    73  p99=    155  p99.9=     370  max=    24140  (ns)
+
+resting orders at end: 201770
+
+THROUGHPUT (1200000 ops, no per-op timing)
+  run 1: 0.024 s  ->  49.97 M ops/s
+  run 2: 0.022 s  ->  53.57 M ops/s
+  run 3: 0.024 s  ->  50.79 M ops/s

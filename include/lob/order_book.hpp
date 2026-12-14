@@ -24,8 +24,15 @@ class OrderBook {
 public:
     explicit OrderBook(const BookConfig& cfg = BookConfig{});
 
-    AddResult add(Order order);
+    // Fast path: trades are APPENDED to `trades` (the caller clears/reserves it).
+    AddOutcome add(Order order, std::vector<Trade>& trades);
+    std::optional<AddOutcome> modify(OrderId id, Price new_price,
+                                     Quantity new_quantity,
+                                     std::vector<Trade>& trades);
     bool cancel(OrderId id);
+
+    // Convenience versions (allocate a fresh vector): used by tests and demos.
+    AddResult add(Order order);
     std::optional<AddResult> modify(OrderId id, Price new_price,
                                     Quantity new_quantity);
 

@@ -66,17 +66,19 @@ int main() {
         }
 
         lob::OrderBook book;
+        std::vector<lob::Trade> trades;
+        trades.reserve(1024);
         std::size_t    sink = 0;
 
         for (std::size_t i = 0; i < kWarmup; ++i) {
-            sink += bench::apply(book, ops[i]);
+            sink += bench::apply(book, ops[i], trades);
         }
 
         for (std::size_t i = kWarmup; i < kWarmup + kMeasured; ++i) {
             const bench::Op& op = ops[i];
 
             const std::uint64_t t0 = bench::now_begin();
-            const std::size_t   r  = bench::apply(book, op);
+            const std::size_t   r  = bench::apply(book, op, trades);
             const std::uint64_t t1 = bench::now_end();
 
             bench::do_not_optimize(r);
@@ -96,11 +98,13 @@ int main() {
     std::printf("THROUGHPUT (%zu ops, no per-op timing)\n", ops.size());
     for (int round = 1; round <= 3; ++round) {
         lob::OrderBook book;
+        std::vector<lob::Trade> trades;
+        trades.reserve(1024);
         std::size_t    sink = 0;
 
         const auto t0 = std::chrono::steady_clock::now();
         for (const bench::Op& op : ops) {
-            sink += bench::apply(book, op);
+            sink += bench::apply(book, op, trades);
         }
         const auto t1 = std::chrono::steady_clock::now();
         bench::do_not_optimize(sink);

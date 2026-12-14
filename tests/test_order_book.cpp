@@ -229,3 +229,19 @@ TEST(Limits, IdsOutsideTheTableAreRejected) {
     EXPECT_FALSE(book.contains(100));
     EXPECT_FALSE(book.modify(100, 100, 5).has_value());
 }
+
+TEST(TradeBuffer, AppendsToCallerVectorWithoutClearing) {
+    OrderBook book;
+    book.add(limit(1, Side::Sell, 100, 5));
+    book.add(limit(2, Side::Sell, 101, 5));
+
+    std::vector<Trade> buf;
+    const AddOutcome a = book.add(limit(3, Side::Buy, 100, 5), buf);
+    EXPECT_EQ(a.status, AddStatus::Filled);
+    ASSERT_EQ(buf.size(), 1u);
+
+    const AddOutcome b = book.add(limit(4, Side::Buy, 101, 5), buf);
+    EXPECT_EQ(b.status, AddStatus::Filled);
+    ASSERT_EQ(buf.size(), 2u);                        // appended, not replaced
+    EXPECT_EQ(buf[1], (Trade{4, 2, 101, 5}));
+}

@@ -202,44 +202,44 @@ Quantity OrderBook::available(const Order& incoming) const {
 
 // ----------------------------------------------------------- public API
 
-AddResult OrderBook::add(Order order) {
+AddOutcome OrderBook::add(Order order, std::vector<Trade>& trades) {
     if (order.quantity == 0 || order.id >= id_slot_.size() ||
         id_slot_[order.id] != kNull) {
-        return {{}, AddStatus::Rejected, order.quantity};
+        return {AddStatus::Rejected, order.quantity};
     }
 
     const bool is_limit = (order.type == OrderType::Limit);
     if (is_limit && !in_range(order.price)) {
-        return {{}, AddStatus::Rejected, order.quantity};
+        return {AddStatus::Rejected, order.quantity};
     }
 
     const bool will_rest = is_limit && order.tif == TimeInForce::GTC;
     if (will_rest && pool_full()) {
-        return {{}, AddStatus::Rejected, order.quantity};
+        return {AddStatus::Rejected, order.quantity};
     }
 
-    AddResult result;
-
-    if (order.tif == TimeInForce::FOK) {
-        if (available(order) < order.quantity) {
-            result.status    = AddStatus::Cancelled;
-            result.remaining = order.quantity;
-            return result;
-        }
+    if (order.tif == TimeInForce::FOK && available(order) < order.quantity) {
+        return {AddStatus::Cancelled, order.quantity};
     }
 
-    match(order, result.trades);
-    result.remaining = order.quantity;
+    match(order, trades);
 
     if (order.quantity == 0) {
-        result.status = AddStatus::Filled;
-    } else if (will_rest) {
-        rest(order);
-        result.status = AddStatus::Rested;
-    } else {
-        result.status = AddStatus::Cancelled;
+        return {AddStatus::Filled, 0};
     }
-    return result;
+    if (will_rest) {
+        rest(order);
+        return {AddStatus::Rested, order.quantity};
+    }
+    return {AddStatus::Cancelled, order.quantity};
+}
+
+AddResult OrderBook::add(Order order) {
+    AddResult r;
+    const AddOutcome o = add(order, r.trades);
+    r.status    = o.status;
+    r.remaining = o.remaining;
+    return r;
 }
 
 bool OrderBook::cancel(OrderId id) {
@@ -250,8 +250,9 @@ bool OrderBook::cancel(OrderId id) {
     return true;
 }
 
-std::optional<AddResult> OrderBook::modify(OrderId id, Price new_price,
-                                           Quantity new_quantity) {
+std::optional<AddOutcome> OrderBook::modify(OrderId id, Price new_price,
+                                            Quantity new_quantity,
+                                            std::vector<Trade>& trades) {
     if (id >= id_slot_.size() || id_slot_[id] == kNull) {
         return std::nullopt;
     }
@@ -261,22 +262,34 @@ std::optional<AddResult> OrderBook::modify(OrderId id, Price new_price,
 
     if (new_quantity == 0) {
         remove_resting(s);
-        return AddResult{{}, AddStatus::Cancelled, 0};
+        return AddOutcome{AddStatus::Cancelled, 0};
     }
 
     if (new_price == order.price && new_quantity <= order.quantity) {
         nodes_[s].order.quantity = new_quantity;     // in place: keeps priority
-        return AddResult{{}, AddStatus::Rested, new_quantity};
+        return AddOutcome{AddStatus::Rested, new_quantity};
     }
 
     if (!in_range(new_price)) {                      // refuse; order untouched
-        return AddResult{{}, AddStatus::Rejected, order.quantity};
+        return AddOutcome{AddStatus::Rejected, order.quantity};
     }
 
     remove_resting(s);
     order.price    = new_price;
     order.quantity = new_quantity;
-    return add(order);                               // goes to the back
+    return add(order, trades);                       // goes to the back
+}
+
+std::optional<AddResult> OrderBook::modify(OrderId id, Price new_price,
+                                           Quantity new_quantity) {
+    AddResult r;
+    const auto o = modify(id, new_price, new_quantity, r.trades);
+    if (!o) {
+        return std::nullopt;
+    }
+    r.status    = o->status;
+    r.remaining = o->remaining;
+    return r;
 }
 
 std::optional<Price> OrderBook::best_bid() const {

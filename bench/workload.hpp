@@ -78,16 +78,20 @@ inline std::vector<Op> generate(std::size_t n, std::uint64_t seed) {
     return ops;
 }
 
-// Run one operation against a book. Returns a small number so the result is "used".
-inline std::size_t apply(lob::OrderBook& book, const Op& op) {
+// Run one operation against a book. `trades` is a caller-owned, reused buffer.
+inline std::size_t apply(lob::OrderBook& book, const Op& op,
+                         std::vector<lob::Trade>& trades) {
+    trades.clear();                       // keeps capacity: no allocation
     switch (op.kind) {
         case OpKind::Add:
-            return book.add(op.order).trades.size();
+            book.add(op.order, trades);
+            return trades.size();
         case OpKind::Cancel:
             return book.cancel(op.order.id) ? 1 : 0;
         case OpKind::Modify: {
-            const auto r = book.modify(op.order.id, op.order.price, op.order.quantity);
-            return r ? r->trades.size() : 0;
+            const auto r = book.modify(op.order.id, op.order.price,
+                                       op.order.quantity, trades);
+            return r ? trades.size() : 0;
         }
     }
     return 0;

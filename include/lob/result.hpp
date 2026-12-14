@@ -21,4 +21,10 @@ struct AddResult {
     Quantity           remaining = 0;
 };
 
+// Like AddResult, but the trades go into a buffer owned by the caller.
+struct AddOutcome {
+    AddStatus status    = AddStatus::Rejected;
+    Quantity  remaining = 0;
+};
+
 }  // namespace lob
