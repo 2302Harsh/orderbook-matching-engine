@@ -9,6 +9,7 @@
 #include <lob/result.hpp>
 #include <lob/trade.hpp>
 #include <lob/types.hpp>
+#include <lob/level_bitmap.hpp>
 
 namespace lob {
 
@@ -101,6 +102,9 @@ private:
     std::vector<Level> asks_;
     std::vector<Slot>  id_slot_;     // order id -> pool slot (or kNull)
     std::vector<Node>  nodes_;       // the pool
+
+    LevelBitmap        bid_bits_;    // bit i set <=> bids_[i] non-empty
+    LevelBitmap        ask_bits_;
 };
 
 }  // namespace lob

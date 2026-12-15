@@ -1,0 +1,12 @@
+==97669== Cachegrind, a high-precision tracing profiler
+==97669== Copyright (C) 2002-2024, and GNU GPL'd, by Nicholas Nethercote et al.
+==97669== Using Valgrind-3.26.0 and LibVEX; rerun with -h for copyright info
+==97669== Command: ./build/bench_perf 1
+==97669== 
+checksum 349511
+==97669== 
+==97669== I refs:        404,840,739
+==97669== 
+==97669== Branches:       39,150,562  (37,945,088 cond + 1,205,474 ind)
+==97669== Mispredicts:     3,638,711  ( 3,637,500 cond +     1,211 ind)
+==97669== Mispred rate:          9.3% (       9.6%     +       0.1%   )

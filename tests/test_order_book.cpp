@@ -245,3 +245,24 @@ TEST(TradeBuffer, AppendsToCallerVectorWithoutClearing) {
     ASSERT_EQ(buf.size(), 2u);                        // appended, not replaced
     EXPECT_EQ(buf[1], (Trade{4, 2, 101, 5}));
 }
+
+TEST(Bitmap, BestPriceJumpsAcrossLargeEmptyGaps) {
+    OrderBook book;                                   // default: 65,536 levels
+    book.add(limit(1, Side::Buy, 100, 5));
+    book.add(limit(2, Side::Buy, 60000, 5));
+    book.add(limit(3, Side::Sell, 65000, 5));
+    book.add(limit(4, Side::Sell, 61000, 5));
+    EXPECT_EQ(book.best_bid(), 60000);
+    EXPECT_EQ(book.best_ask(), 61000);
+
+    book.cancel(2);
+    book.cancel(4);
+    EXPECT_EQ(book.best_bid(), 100);                  // jumped 59,900 levels
+    EXPECT_EQ(book.best_ask(), 65000);
+
+    book.cancel(1);
+    book.cancel(3);
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_FALSE(book.best_ask().has_value());
+    EXPECT_TRUE(book.check_invariants());
+}

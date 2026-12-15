@@ -5,18 +5,7 @@
 
 namespace lob {
 
-OrderBook::OrderBook(const BookConfig& cfg)
-    : min_price_(cfg.min_price),
-      max_price_(cfg.max_price),
-      n_levels_(cfg.max_price - cfg.min_price + 1),
-      max_orders_(cfg.max_orders),
-      best_bid_(-1),
-      best_ask_(n_levels_),
-      bids_(static_cast<std::size_t>(n_levels_)),
-      asks_(static_cast<std::size_t>(n_levels_)),
-      id_slot_(static_cast<std::size_t>(cfg.max_order_id), kNull) {
-    nodes_.reserve(max_orders_);   // one allocation, never grows afterwards
-}
+
 
 bool OrderBook::crosses(const Order& incoming, Price level_price) {
     if (incoming.type == OrderType::Market) {
@@ -78,18 +67,19 @@ void OrderBook::unlink(Level& level, Slot s) {
 
 // If the best level just became empty, move the best pointer to the next
 // non-empty level.
+// A level just became empty: clear its bit and, if it was the best level,
+// ask the bitmap for the new best one. No scanning.
 void OrderBook::level_emptied(Side side, std::int64_t idx) {
     if (side == Side::Buy) {
+        bid_bits_.clear(static_cast<std::size_t>(idx));
         if (idx == best_bid_) {
-            while (best_bid_ >= 0 && bids_[best_bid_].head == kNull) {
-                --best_bid_;
-            }
+            best_bid_ = bid_bits_.find_last();          // -1 if no bids left
         }
     } else {
+        ask_bits_.clear(static_cast<std::size_t>(idx));
         if (idx == best_ask_) {
-            while (best_ask_ < n_levels_ && asks_[best_ask_].head == kNull) {
-                ++best_ask_;
-            }
+            const std::int64_t next = ask_bits_.find_first();
+            best_ask_ = (next < 0) ? n_levels_ : next;  // n_levels_ = no asks
         }
     }
 }
@@ -97,7 +87,7 @@ void OrderBook::level_emptied(Side side, std::int64_t idx) {
 // ------------------------------------------------------ resting orders
 
 void OrderBook::rest(const Order& order) {
-    const Slot s = allocate();              // caller guaranteed there is room
+    const Slot s = allocate();
     nodes_[s].order = order;
 
     const std::int64_t idx = index_of(order.price);
@@ -108,8 +98,10 @@ void OrderBook::rest(const Order& order) {
     ++count_;
 
     if (order.side == Side::Buy) {
+        bid_bits_.set(static_cast<std::size_t>(idx));
         if (idx > best_bid_) best_bid_ = idx;
     } else {
+        ask_bits_.set(static_cast<std::size_t>(idx));
         if (idx < best_ask_) best_ask_ = idx;
     }
 }
@@ -128,6 +120,21 @@ void OrderBook::remove_resting(Slot s) {
     if (level.head == kNull) {
         level_emptied(side, idx);
     }
+}
+
+OrderBook::OrderBook(const BookConfig& cfg)
+    : min_price_(cfg.min_price),
+      max_price_(cfg.max_price),
+      n_levels_(cfg.max_price - cfg.min_price + 1),
+      max_orders_(cfg.max_orders),
+      best_bid_(-1),
+      best_ask_(n_levels_),
+      bids_(static_cast<std::size_t>(n_levels_)),
+      asks_(static_cast<std::size_t>(n_levels_)),
+      id_slot_(static_cast<std::size_t>(cfg.max_order_id), kNull),
+      bid_bits_(static_cast<std::size_t>(n_levels_)),
+      ask_bits_(static_cast<std::size_t>(n_levels_)) {
+    nodes_.reserve(max_orders_);
 }
 
 // ------------------------------------------------------------ matching
@@ -349,9 +356,13 @@ std::vector<Order> OrderBook::snapshot(Side side) const {
 bool OrderBook::check_invariants() const {
     std::size_t live = 0;
 
-    auto check_side = [&](const std::vector<Level>& levels, Side side) {
+    auto check_side = [&](const std::vector<Level>& levels,
+                          const LevelBitmap& bits, Side side) {
         for (std::int64_t i = 0; i < n_levels_; ++i) {
             const Level& level = levels[i];
+            if (bits.test(static_cast<std::size_t>(i)) != (level.head != kNull)) {
+                return false;                       // bitmap disagrees with level
+            }
             if ((level.head == kNull) != (level.tail == kNull)) {
                 return false;                         // half-empty level
             }
@@ -376,7 +387,8 @@ bool OrderBook::check_invariants() const {
         return true;
     };
 
-    if (!check_side(bids_, Side::Buy) || !check_side(asks_, Side::Sell)) {
+    if (!check_side(bids_, bid_bits_, Side::Buy) ||
+        !check_side(asks_, ask_bits_, Side::Sell)) {
         return false;
     }
     if (live != count_) {
