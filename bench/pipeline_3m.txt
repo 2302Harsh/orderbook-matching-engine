@@ -1,0 +1,16 @@
+PIPELINE: 2000000 ops, open loop, cores gateway=1 engine=2 publisher=3 (12 logical CPUs)
+          target rate 3000000 ops/s
+
+END-TO-END LATENCY (gateway stamp -> publisher receipt, 200000 warmup ops excluded)
+add     n=935508    p50=   445  p90=  9693  p99= 132152  p99.9=  217183  max=    272842  (ns)
+cancel  n=720719    p50=   433  p90=  9713  p99= 131653  p99.9=  214474  max=    272415  (ns)
+modify  n=143773    p50=   450  p90=  9842  p99= 133163  p99.9=  218788  max=    270859  (ns)
+
+WHERE THE TIME GOES (all op types together)
+gw->eng n=1800000   p50=   192  p90=  3502  p99= 121004  p99.9=  199953  max=    272069  (ns)
+engine  n=1800000   p50=    48  p90=    75  p99=    161  p99.9=    1209  max=    241945  (ns)
+eng->pub n=1800000   p50=   186  p90=   236  p99=  45681  p99.9=  140678  max=    266532  (ns)
+
+THROUGHPUT  pipeline 3.00 M ops/s   single thread (no queues) 50.16 M ops/s
+CORRECTNESS pipeline result matches single-thread run: yes
+CLOCK SKEW  timestamps that went backwards across cores: 0

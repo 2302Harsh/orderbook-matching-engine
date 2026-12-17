@@ -1,0 +1,2 @@
+THROUGHPUT  345.7 M msgs/s  (2.9 ns per message)  out-of-order: 0
+ONE-WAY LATENCY (round trip / 2)  p50=102  p99=128  p99.9=263  (ns)
